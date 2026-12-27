@@ -401,8 +401,11 @@ async function refresh() {
       S.tour = (done || rounds[0])?.tour || null; S.round = done || null;
     }
     if (S.tour) {
-      S.me = await api(`/broadcast/${S.tour.id}/players/${HERO_ID}`).catch(() => S.me);
-      S.standings = await api(`/broadcast/${S.tour.id}/players`).catch(() => S.standings);
+      if (HOSTED) await ownStandings();
+      else {
+        S.me = await api(`/broadcast/${S.tour.id}/players/${HERO_ID}`).catch(() => S.me);
+        S.standings = await api(`/broadcast/${S.tour.id}/players`).catch(() => S.standings);
+      }
       if (!S.focus) { const last = S.me?.games?.at(-1); if (last) { S.magnusId = last.id; await openPast(last.round, last.id); } }
     }
     S.apiError = null; schedule();
@@ -410,13 +413,53 @@ async function refresh() {
   } catch (e) { S.apiError = e.message; }
   refreshing = false; schedule();
 }
+/* Lichess lets only its own site and local pages read its player lists, so the hosted copy works out
+   the standings from the results: finished rounds come from results.json or Lichess, the current one from S.boards. */
+const results = new Map(), people = new Map(); // round id -> [[game id, white, black, result]]; player key -> details
+const PT = { '1-0': 1, '1/2-1/2': .5, '0-1': 0 };
+const stageOf = n => n.split(/ \| (?:Open|Women)/)[0].replace(/^.*Championships \d+ \| /, '');
+function noteRound(d) {
+  return (d.games || []).filter(g => g.players?.length === 2).map(g => [g.id, ...g.players.map(p => {
+    const k = String(p.fideId || p.name); people.set(k, { name: p.name, title: p.title, rating: p.rating, fed: p.fed, fideId: p.fideId }); return k;
+  }), (g.status || '*').replaceAll('½', '1/2')]);
+}
+let seeded = null;
+async function tally(tours) { // null until every finished round is known
+  await (seeded ||= fetch('results.json').then(r => r.json()).then(d => {
+    for (const [k, v] of Object.entries(d.rounds)) results.set(k, v);
+    for (const [k, v] of Object.entries(d.people)) if (!people.has(k)) people.set(k, v);
+  }).catch(() => {}));
+  const P = new Map(), of = k => { if (!P.has(k)) P.set(k, { key: k, score: 0, played: 0, opp: [], games: [] }); return P.get(k); };
+  for (const t of tours) for (const r of [...t.rounds].sort((a, b) => (a.startsAt || 0) - (b.startsAt || 0))) {
+    let list = results.get(r.id);
+    if (!list && r.finished) {
+      const d = await api(`/api/broadcast/-/-/${r.id}`).catch(() => null); if (!d) return null;
+      list = noteRound(d); if (list.every(g => g[3] !== '*')) results.set(r.id, list);
+    }
+    for (const [id, w, b, seen] of list || S.boards.find(x => x.roundId === r.id)?.raw || []) {
+      const live = S.games.get(id)?.result, res = live && live !== '*' ? live : seen, a = of(w), c = of(b);
+      a.games.push({ round: r.id, id, at: r.startsAt, opp: b, color: 'white', points: res in PT ? PT[res] : null });
+      c.games.push({ round: r.id, id, at: r.startsAt, opp: w, color: 'black', points: res in PT ? 1 - PT[res] : null });
+      if (!(res in PT)) continue;
+      a.score += PT[res]; c.score += 1 - PT[res]; a.played++; c.played++; a.opp.push(c); c.opp.push(a);
+    }
+  }
+  const cut = new Map([...P.values()].map(p => [p, p.opp.length ? p.opp.reduce((n, o) => n + o.score, 0) - Math.min(...p.opp.map(o => o.score)) : 0]));
+  return [...P.values()].sort((a, b) => b.score - a.score || cut.get(b) - cut.get(a)).map((p, i) => ({ ...people.get(p.key), rank: i + 1, score: p.score, played: p.played, games: p.games }));
+}
+async function ownStandings() {
+  const st = await tally(S.tours.filter(t => stageOf(t.name) === stageOf(S.tour.name))); if (!st) return;
+  S.standings = st;
+  const me = st.find(p => String(p.fideId) === HERO_ID);
+  S.me = me ? { ...me, games: me.games.sort((a, b) => a.at - b.at).map(g => ({ round: g.round, id: g.id, color: g.color, opponent: people.get(g.opp) || { name: g.opp }, points: g.points == null ? undefined : g.points === .5 ? '1/2' : String(g.points), ongoing: g.points == null || undefined })) } : S.me;
+}
 // Pairings of the current round in all sections (top boards, lower boards, women), and the other Norwegians.
-let boardsAt = 0, womenAt = 0, women = [];
+let boardsAt = 0, womenAt = 0, women = [], womenRounds = null;
 async function refreshBoards() {
   if (!S.tour || Date.now() - boardsAt < 40000) return;
   boardsAt = Date.now();
-  const stage = n => n.split(/ \| (?:Open|Women)/)[0].replace(/^.*Championships \d+ \| /, ''), out = [];
-  const list = [S.tour, ...S.group.filter(t => t.id !== S.tour.id && stage(t.name) === stage(S.tour.name))];
+  const out = [];
+  const list = [S.tour, ...S.group.filter(t => t.id !== S.tour.id && stageOf(t.name) === stageOf(S.tour.name))];
   for (const t of list) {
     const isWomen = /women/i.test(t.name);
     let rounds = t.rounds, info = t.info;
@@ -426,10 +469,11 @@ async function refreshBoards() {
     const label = isWomen ? 'Women' : /31\+/.test(t.name) ? 'Boards 31+' : 'Top boards';
     if (!d) { const old = S.boards.find(b => b.label === label); if (old) out.push(old); continue; }
     const who = p => ({ name: p?.name || '?', fide: String(p?.fideId || ''), fed: p?.fed });
-    out.push({ label, roundId: r.id, round: r.name, finished: !!r.finished, games: (d.games || []).map(g => ({ id: g.id, white: who(g.players?.[0]), black: who(g.players?.[1]), result: (g.status || '*').replaceAll('½', '1/2') })) });
+    out.push({ label, roundId: r.id, round: r.name, finished: !!r.finished, raw: HOSTED ? noteRound(d) : undefined, games: (d.games || []).map(g => ({ id: g.id, white: who(g.players?.[0]), black: who(g.players?.[1]), result: (g.status || '*').replaceAll('½', '1/2') })) });
     for (const g of d.games || []) if (g.thinkTime != null) thinkSeed.set(g.id, g.thinkTime);
     for (const g of d.games || []) if (g.players?.some(p => p.fed === 'NOR')) for (const p of g.players) if (d.photos?.[p.fideId]) S.photos[p.fideId] = d.photos[p.fideId];
-    if (isWomen && Date.now() - womenAt > 120000) { women = await api(`/broadcast/${t.id}/players`).catch(() => women); womenAt = Date.now(); }
+    if (isWomen && Date.now() - womenAt > 120000) { if (!HOSTED) { women = await api(`/broadcast/${t.id}/players`).catch(() => women); womenAt = Date.now(); } }
+    if (isWomen) womenRounds = { rounds };
     const b = out.at(-1), nor = b.games.filter(g => [g.white, g.black].some(p => p.fed === 'NOR' && p.fide !== HERO_ID));
     b.next = null;
     if (roundNo(r) && (!b.games.length || nor.length && nor.every(g => (S.games.get(g.id)?.result ?? g.result) !== '*'))) {
@@ -438,6 +482,7 @@ async function refreshBoards() {
     }
   }
   S.boards = out;
+  if (HOSTED) { await ownStandings(); if (womenRounds) women = await tally([womenRounds]) || women; }
   const pickNor = (l, w) => l.filter(p => p.fed === 'NOR' && String(p.fideId) !== HERO_ID).map(p => ({ fide: String(p.fideId), name: p.name, score: p.score ?? 0, played: p.played, rank: p.rank, women: w }));
   S.nor = [...pickNor(S.standings, false), ...pickNor(women, true)];
 }
@@ -1131,3 +1176,5 @@ else {
   setInterval(checkCode, HOSTED ? 300000 : 20000); checkCode(); if (!HOSTED) setInterval(autoShare, 30000);
   refreshLoop(); backgroundLoop(sideEngine, nextReviewJob); backgroundLoop(scoutEngine, nextRivalJob);
 }
+// A photo that will not load leaves no broken-image icon.
+document.addEventListener('error', e => { if (e.target.matches?.('.player img')) e.target.style.visibility = 'hidden'; }, true);

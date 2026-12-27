@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Magnus Live</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♚</text></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div><h1>Magnus Live</h1><p id="event">Connecting…</p></div>
+  <div class="head-right">
+    <span id="status" class="status" role="status"></span>
+    <button id="follow" hidden>Back to Magnus</button>
+    <button id="alerts" aria-pressed="false">Turn on alerts</button>
+  </div>
+</header>
+<p id="next" class="nextbar" role="status" hidden></p>
+<nav class="strip" aria-label="Boards">
+  <div class="picker">
+    <button data-step="-1" aria-label="Previous board">◀</button>
+    <select id="boardsel" aria-label="Choose a board"></select>
+    <button data-step="1" aria-label="Next board">▶</button>
+  </div>
+  <strong>Norwegians</strong>
+  <div id="nor" class="chips"></div>
+</nav>
+<main>
+  <section class="col-board" aria-label="Board">
+    <div id="ptop" class="player"></div>
+    <div class="board-row">
+      <div id="evalbar" class="evalbar"><i></i><span></span></div>
+      <div id="board" class="board"></div>
+    </div>
+    <div id="pbot" class="player"></div>
+    <div class="nav">
+      <button data-nav="first" aria-label="First move">⏮</button>
+      <button data-nav="prev" aria-label="Previous move">◀</button>
+      <button data-nav="next" aria-label="Next move">▶</button>
+      <button data-nav="live" id="golive">Latest move</button>
+      <button data-nav="flip">Flip board</button>
+    </div>
+    <p id="opening" class="muted"></p>
+  </section>
+
+  <section class="col-analysis" aria-label="Analysis">
+    <div class="card">
+      <div class="verdict"><strong id="score">–</strong><div><h2 id="verdict">Waiting for a position</h2><p id="score-note" class="muted"></p></div></div>
+      <div id="wdl" class="wdl" hidden></div>
+      <ul id="comment" class="comment"></ul>
+    </div>
+    <div class="card">
+      <h3>Engine lines <span id="engine-info" class="muted"></span></h3>
+      <ol id="lines" class="lines"></ol>
+    </div>
+    <div class="card">
+      <h3 id="evalchart-title">Who is winning</h3>
+      <div id="evalchart" class="chart"></div>
+      <p class="muted">How often a lead this size is converted in human games on Lichess. Dots mark mistakes. Click to jump to a move.</p>
+    </div>
+    <div class="card">
+      <h3>Clock remaining</h3>
+      <div id="clockchart" class="chart"></div>
+    </div>
+    <div class="split">
+      <div class="card"><h3>Key moments</h3><ul id="moments" class="moments"></ul></div>
+      <div class="card"><h3>Moves</h3><div id="moves" class="moves"></div></div>
+    </div>
+    <div class="card"><h3>Quality of play</h3><div id="quality"></div></div>
+  </section>
+
+  <section class="col-event" aria-label="Tournament">
+    <div class="card"><h3>Title race</h3><div id="race"></div></div>
+    <div class="card"><h3>Magnus in this event</h3><div id="run"></div></div>
+    <div class="card"><h3>Standings</h3><div id="standings"></div></div>
+    <div class="card"><h3>Other boards that matter</h3><div id="rivals"></div></div>
+    <div class="card"><h3>Schedule <span class="muted">your local time</span></h3><ul id="schedule" class="schedule"></ul></div>
+  </section>
+</main>
+<footer class="muted">Games: Lichess broadcast. Analysis: Stockfish 19 running in your browser. Moves can trail the playing hall by a short delay. Pieces: Colin M.L. Burnett. An unofficial fan page. <a href="https://github.com/Thomas-nada/magnus-live">Source and licences</a>.</footer>
+<div id="tip" class="tip" hidden></div>
+<div id="toasts" aria-live="polite"></div>
+<script>
+self.MAGNUS_HOSTED = true;
+// GitHub Pages cannot send the headers the multi-threaded engine needs, so a service worker adds them (one reload on the first visit).
+if ('serviceWorker' in navigator && !self.crossOriginIsolated) navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+  try { if (sessionStorage.getItem('sw')) return; sessionStorage.setItem('sw', '1'); } catch { return; }
+  location.reload();
+}).catch(() => {});
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

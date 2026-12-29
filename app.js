@@ -309,6 +309,17 @@ function receive(text, roundId) {
   }
   schedule();
 }
+// The arbiters sometimes correct a result after the game has ended, and the feed does not send the game again.
+function fixResults(d) {
+  for (const x of d?.games || []) {
+    const g = S.games.get(x.id), res = (x.status || '*').replaceAll('½', '1/2');
+    if (!g || g.result === '*' || !(res in PT) || g.result === res) continue;
+    g.src = g.src.replace(`[Result "${g.result}"]`, `[Result "${res}"]`).replace(/(1-0|0-1|1\/2-1\/2)\s*$/, res);
+    g.result = res;
+    if (g.id === S.magnusId) alertUser('Result corrected', resultText(g));
+    schedule();
+  }
+}
 function resultText(g) {
   if (g.result === '1/2-1/2') return `${nick(g.white)} – ${nick(g.black)}: draw`;
   const w = g.result === '1-0' ? g.white : g.black, l = g.result === '1-0' ? g.black : g.white;
@@ -376,7 +387,7 @@ async function refresh() {
       const d = await api(`/api/broadcast/-/-/${r.id}`).catch(() => null);
       const gm = d?.games?.find(x => x.players?.some(p => String(p.fideId) === HERO_ID));
       if (!gm) continue;
-      Object.assign(S.photos, d.photos);
+      Object.assign(S.photos, d.photos); fixResults(d);
       for (const x of d.games) if (x.thinkTime != null) thinkSeed.set(x.id, x.thinkTime);
       const started = !!gm.lastMove || (gm.status && gm.status !== '*');
       if (started) { if (!pick || (gm.status === '*' && pick.gm.status !== '*')) pick = { r, gm }; }
@@ -468,6 +479,7 @@ async function refreshBoards() {
     const d = r && await api(`/api/broadcast/-/-/${r.id}`).catch(() => null);
     const label = isWomen ? 'Women' : /31\+/.test(t.name) ? 'Boards 31+' : 'Top boards';
     if (!d) { const old = S.boards.find(b => b.label === label); if (old) out.push(old); continue; }
+    fixResults(d);
     const who = p => ({ name: p?.name || '?', fide: String(p?.fideId || ''), fed: p?.fed });
     out.push({ label, roundId: r.id, round: r.name, finished: !!r.finished, raw: HOSTED ? noteRound(d) : undefined, games: (d.games || []).map(g => ({ id: g.id, white: who(g.players?.[0]), black: who(g.players?.[1]), result: (g.status || '*').replaceAll('½', '1/2') })) });
     for (const g of d.games || []) if (g.thinkTime != null) thinkSeed.set(g.id, g.thinkTime);

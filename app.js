@@ -310,10 +310,19 @@ function receive(text, roundId) {
   schedule();
 }
 // The arbiters sometimes correct a result after the game has ended, and the feed does not send the game again.
+const refetched = new Map(); // round id -> when its games were last fetched again
 function fixResults(d) {
   for (const x of d?.games || []) {
     const g = S.games.get(x.id), res = (x.status || '*').replaceAll('½', '1/2');
-    if (!g || g.result === '*' || !(res in PT) || g.result === res) continue;
+    if (!g || !(res in PT) || g.result === res) continue;
+    if (g.result === '*') { // over on Lichess, still running here: if the feed has stalled, fetch the round
+      const id = g.roundId;
+      if ((id === S.round?.id || isFed(id)) && Date.now() - (refetched.get(id) || 0) > 60000) {
+        refetched.set(id, Date.now());
+        setTimeout(() => { if (S.games.get(x.id)?.result === '*') loadRound(id); }, 8000);
+      }
+      continue;
+    }
     g.src = g.src.replace(`[Result "${g.result}"]`, `[Result "${res}"]`).replace(/(1-0|0-1|1\/2-1\/2)\s*$/, res);
     g.result = res;
     if (g.id === S.magnusId) alertUser('Result corrected', resultText(g));

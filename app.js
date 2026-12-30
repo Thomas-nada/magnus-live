@@ -767,7 +767,7 @@ function raceInput() {
 }
 // Knockout stage: four-game matches, current score taken from Magnus's own games.
 function raceKnockout() {
-  const games = S.me?.games || [], last = games.at(-1); if (!last) return null;
+  const games = S.me?.games || [], last = games.find(x => !x.points) || games.at(-1); if (!last) return null; // later games may be listed already
   const pt = x => x === '1' ? 1 : x === '1/2' ? .5 : 0, opp = last.opponent, mine = S.me.rating || 2850;
   const cur = games.filter(x => x.opponent.fideId === opp.fideId), done = cur.filter(x => x.points);
   const nameOf = x => allRounds().find(r => r.id === x.round)?.name || '';

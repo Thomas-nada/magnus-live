@@ -286,7 +286,12 @@ async function streamRound(id, slot = 'main') {
     // Lichess closes the feed when a round is over: stop then, and never reconnect in a tight loop.
     if (allRounds().find(x => x.id === id)?.finished || S.boards.find(x => x.roundId === id)?.finished) { if (on()) feeds.delete(slot); return; }
     quick = Date.now() - began < 30000 ? quick + 1 : 0;
-    if (on()) await sleep(Math.max(wait, Math.min(60000, 3000 * 2 ** quick)));
+    const until = Date.now() + Math.max(wait, Math.min(60000, 3000 * 2 ** quick));
+    // While the feed is refused, fetch the round every eight seconds instead, so the boards keep moving.
+    while (on() && Date.now() < until) {
+      if (slot === 'main' && wait > 60000 && await loadRound(id)) { S.feedError = null; S.lastFeed = Date.now(); schedule(); }
+      await sleep(Math.min(8000, Math.max(0, until - Date.now())));
+    }
   }
 }
 const thinkSeed = new Map(); // game id -> seconds already used on the current move
@@ -358,10 +363,12 @@ function focus(id, follow) {
 // The feed only sends a game once a move is made, so fetch the starting boards separately.
 async function loadRound(id) {
   const text = await api(`/api/broadcast/round/${id}.pgn`).catch(() => '');
+  let got = 0;
   for (const t of text.split('\n\n\n')) {
-    const g = t.trim() && parsePgn(t.trim());
+    const g = t.trim() && parsePgn(t.trim()); if (g) got++;
     if (g && !(S.games.get(g.id)?.plies.length > g.plies.length)) receive(t.trim(), id);
   }
+  return got;
 }
 async function loadGame(roundId, gameId) {
   const old = S.games.get(gameId);

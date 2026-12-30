@@ -486,7 +486,7 @@ async function tally(tours) { // null until every finished round is known
     let list = results.get(r.id);
     if (!list && r.finished) {
       const d = await api(`/api/broadcast/-/-/${r.id}`).catch(() => null); if (!d) return null;
-      list = noteRound(d); if (list.every(g => g[3] !== '*')) results.set(r.id, list);
+      list = noteRound(d); if (/knockout/i.test(t.info?.format || '') || list.every(g => g[3] !== '*')) results.set(r.id, list);
     }
     for (const [id, w, b, seen] of list || S.boards.find(x => x.roundId === r.id)?.raw || []) {
       const live = S.games.get(id)?.result, res = live && live !== '*' ? live : seen, a = of(w), c = of(b);

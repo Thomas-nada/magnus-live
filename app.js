@@ -290,8 +290,24 @@ async function streamRound(id, slot = 'main') {
   }
 }
 const thinkSeed = new Map(); // game id -> seconds already used on the current move
+// Between two games of a match the boards can send the last game's moves again under the next one: ignore those.
+function dropCopy(g, roundId) {
+  const same = x => x.id !== g.id && x.roundId === roundId && x.result !== '*' && x.white.fide === g.black.fide && x.plies.length > 9 && x.plies.slice(0, 10).every((p, i) => p.san === g.plies[i].san && p.clk === g.plies[i].clk);
+  if (g.plies.length > 9 && [...S.games.values()].some(same)) g.plies = [];
+  return g;
+}
+// Lichess's list of a round can miss games that the feed already has.
+function addFeedGames(d, roundId) {
+  if (!d) return d;
+  const known = new Map((d.games || []).flatMap(g => g.players || []).map(p => [String(p.fideId), p]));
+  const who = p => known.get(p.fide) || { name: p.name, title: p.title, rating: p.elo, fideId: +p.fide || undefined };
+  const extra = [...S.games.values()].filter(g => g.roundId === roundId && !d.games?.some(x => x.id === g.id))
+    .map(g => ({ id: g.id, name: g.white.name + ' - ' + g.black.name, players: [who(g.white), who(g.black)], status: g.result.replaceAll('1/2', '½'), lastMove: g.plies.length ? 'feed' : undefined }));
+  return { ...d, games: [...(d.games || []), ...extra] };
+}
 function receive(text, roundId) {
   const g = parsePgn(text); if (!g) return;
+  dropCopy(g, roundId);
   const old = S.games.get(g.id);
   g.roundId = roundId;
   g.liveFrom = old ? old.liveFrom : g.plies.length;
@@ -352,6 +368,7 @@ async function loadGame(roundId, gameId) {
   if (old && (SHARED || old.result !== '*' || isFed(roundId))) return old;
   const g = parsePgn(await api(`/api/study/${roundId}/${gameId}.pgn`));
   if (!g) throw new Error('no game');
+  dropCopy(g, roundId);
   Object.assign(g, { id: gameId, roundId, at: Date.now() - (thinkSeed.get(gameId) || 0) * 1000, liveFrom: old?.liveFrom ?? 1e9, announced: old?.announced || new Set() });
   S.games.set(gameId, g); return g;
 }
@@ -400,7 +417,7 @@ async function refresh() {
     let pick = null, upcoming = null;
     for (const r of open) {
       if ([pick, upcoming].some(x => x && x.r.tour !== r.tour && x.r.name === r.name && x.r.startsAt === r.startsAt)) continue; // already found on the other half of the boards
-      const d = await api(`/api/broadcast/-/-/${r.id}`).catch(() => null);
+      const d = addFeedGames(await api(`/api/broadcast/-/-/${r.id}`).catch(() => null), r.id);
       const mine = (d?.games || []).filter(x => x.players?.some(p => String(p.fideId) === HERO_ID)); // a knockout round holds the whole match
       if (!mine.length) continue;
       Object.assign(S.photos, d.photos); fixResults(d);
@@ -493,7 +510,7 @@ async function refreshBoards() {
     let rounds = t.rounds, info = t.info;
     if (t !== S.tour) { const td = await api(`/api/broadcast/${t.id}`).catch(() => null); rounds = td?.rounds; info = td?.tour.info; }
     const r = (t === S.tour && S.round && rounds.find(x => x.id === S.round.id)) || rounds?.findLast(x => x.finished || x.ongoing || (x.startsAt && x.startsAt <= Date.now()));
-    const d = r && await api(`/api/broadcast/-/-/${r.id}`).catch(() => null);
+    const d = r && addFeedGames(await api(`/api/broadcast/-/-/${r.id}`).catch(() => null), r.id);
     const label = isWomen ? 'Women' : /31\+/.test(t.name) ? 'Boards 31+' : 'Top boards';
     if (!d) { const old = S.boards.find(b => b.label === label); if (old) out.push(old); continue; }
     fixResults(d);

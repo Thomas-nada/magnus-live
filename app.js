@@ -401,23 +401,24 @@ async function refresh() {
     for (const r of open) {
       if ([pick, upcoming].some(x => x && x.r.tour !== r.tour && x.r.name === r.name && x.r.startsAt === r.startsAt)) continue; // already found on the other half of the boards
       const d = await api(`/api/broadcast/-/-/${r.id}`).catch(() => null);
-      const gm = d?.games?.find(x => x.players?.some(p => String(p.fideId) === HERO_ID));
-      if (!gm) continue;
+      const mine = (d?.games || []).filter(x => x.players?.some(p => String(p.fideId) === HERO_ID)); // a knockout round holds the whole match
+      if (!mine.length) continue;
       Object.assign(S.photos, d.photos); fixResults(d);
       for (const x of d.games) if (x.thinkTime != null) thinkSeed.set(x.id, x.thinkTime);
-      const started = !!gm.lastMove || (gm.status && gm.status !== '*');
-      if (started) { if (!pick || (gm.status === '*' && pick.gm.status !== '*')) pick = { r, gm }; }
-      else upcoming = { r, gm };
+      const over = gm => !!gm.status && gm.status !== '*', first = mine.find(gm => !gm.lastMove && !over(gm));
+      const gm = mine.find(gm => gm.lastMove && !over(gm)) || mine.findLast(over);
+      if (gm && (!pick || (!over(gm) && over(pick.gm)))) pick = { r, gm };
+      if (first) upcoming = { r, gm: first, startsAt: mine.some(over) ? null : r.startsAt }; // only the first game of a match has a time
     }
-    if (upcoming?.r.startsAt && !S.times[upcoming.r.id]) { // the organisers' own start time
+    if (upcoming?.startsAt && !S.times[upcoming.r.id]) { // the organisers' own start time
       const d = await fetchPairings(upcoming.r.tour, roundNo(upcoming.r)).catch(() => null);
       if (d?.at && Math.abs(d.at - upcoming.r.startsAt) < 3 * 3600000) S.times[upcoming.r.id] = d.at;
     }
-    S.nextGame = upcoming ? { id: upcoming.r.id, startsAt: S.times[upcoming.r.id] || upcoming.r.startsAt, round: upcoming.r.name, white: String(upcoming.gm.players[0]?.fideId) === HERO_ID, opp: upcoming.gm.players.find(p => String(p.fideId) !== HERO_ID) }
+    S.nextGame = upcoming ? { id: upcoming.r.id, game: upcoming.gm.id, startsAt: upcoming.startsAt && (S.times[upcoming.r.id] || upcoming.startsAt), round: upcoming.r.name, white: String(upcoming.gm.players[0]?.fideId) === HERO_ID, opp: upcoming.gm.players.find(p => String(p.fideId) !== HERO_ID) }
       : pick?.gm.status === '*' ? null : await earlyPairing();
     tellPairing();
     // Connect just before the start so no opening moves are missed.
-    if (upcoming && pick?.gm.status !== '*' && (upcoming.r.ongoing || (upcoming.r.startsAt ? upcoming.r.startsAt - now < 90000 : now - (S.games.get(S.magnusId)?.at || 0) > 75000))) pick = upcoming;
+    if (upcoming && pick?.gm.status !== '*' && (upcoming.startsAt ? upcoming.r.ongoing || upcoming.startsAt - now < 90000 : now - (S.games.get(pick ? pick.gm.id : S.magnusId)?.at || 0) > 75000)) pick = upcoming;
 
     if (pick) {
       S.tour = pick.r.tour; S.round = pick.r;
@@ -525,7 +526,7 @@ function renderStrip() {
   }
   const all = boardList();
   html('nor', S.nor.map(n => {
-    const g = all.find(x => x.white.fide === n.fide || x.black.fide === n.fide), w = g?.white.fide === n.fide, opp = g && short((w ? g.black : g.white).name);
+    const gs = all.filter(x => x.white.fide === n.fide || x.black.fide === n.fide), g = gs.find(x => x.result === '*') || gs.at(-1), w = g?.white.fide === n.fide, opp = g && short((w ? g.black : g.white).name);
     const res = !g ? 'no game this round' : g.result === '*' ? `playing ${esc(opp)}` : `${g.result === '1/2-1/2' ? 'drew with' : (g.result === '1-0') === w ? 'beat' : 'lost to'} ${esc(opp)}`;
     const nx = S.boards.filter(b => b.next && (b.label === 'Women') === !!n.women).map(b => b.next).find(b => b.games.some(x => sameName(x.white.name, n.name) || sameName(x.black.name, n.name)));
     const ng = g?.result !== '*' && nx?.games.find(x => sameName(x.white.name, n.name) || sameName(x.black.name, n.name));
@@ -565,8 +566,8 @@ async function earlyPairing() {
 }
 let told = null;
 function tellPairing() {
-  const n = S.nextGame; if (!n?.opp || told === n.id) return;
-  const first = told === null && Date.now() - loadedAt < 20000; told = n.id; // no alert for what was already out when the page opened
+  const n = S.nextGame, key = n?.id + (n?.startsAt ? '' : n?.game); if (!n?.opp || told === key) return;
+  const first = told === null && Date.now() - loadedAt < 20000; told = key; // no alert for what was already out when the page opened
   if (!first) alertUser('Next opponent', `${n.round}: Magnus has ${n.white ? 'White' : 'Black'} against ${n.opp.name}`);
 }
 const loadedAt = Date.now();
@@ -1137,7 +1138,7 @@ let shareSeen = '', shareBusy = false;
 async function autoShare() {
   const g = S.games.get(S.magnusId); if (shareBusy || !g || !S.tour || !S.boards.length || S.apiError) return;
   const done = S.tour.rounds.find(r => r.id === g.roundId)?.finished;
-  const fresh = g.result === '*' && !g.plies.length, nx = 'next ' + S.nextGame?.id; // paired, not started
+  const fresh = g.result === '*' && !g.plies.length, nx = 'next ' + S.nextGame?.id + (S.nextGame?.startsAt ? '' : S.nextGame?.game); // paired, not started
   if (fresh ? !S.nextGame?.opp : g.result === '*' && isBlitz(g)) return;
   const sig = g.id + (fresh ? ':' + nx : g.result === '*' ? ':live' + Math.floor(Date.now() / 600000) : ':' + g.result + (done ? ':round' : '') + (S.nextGame?.opp ? ':' + nx : ''));
   if (fresh && sig !== shareSeen && shareSeen.includes(nx)) return; // this pairing has been shared already

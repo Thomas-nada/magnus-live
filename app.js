@@ -369,6 +369,13 @@ async function openPast(roundId, gameId) {
 
 /* ───────── tournament discovery ───────── */
 const allRounds = () => S.tours.flatMap(t => (t.rounds || []).map(r => ({ ...r, tour: t })));
+// In the knockout only the first game of a match has a start time; the others follow the game before.
+const isNext = r => {
+  if (r.startsAt || r.finished) return false;
+  const prev = r.tour.rounds[r.tour.rounds.findIndex(x => x.id === r.id) - 1], g = S.games.get(S.magnusId);
+  return !!prev && (!!prev.finished || (prev.id === g?.roundId && g.result !== '*'));
+};
+const inOrder = t => { let at = 0; return t.rounds.map(r => ({ ...r, at: at = r.startsAt || at + 1 })).sort((a, b) => a.at - b.at); };
 let toursAt = 0, refreshing = false;
 async function refresh() {
   if (refreshing) return; refreshing = true;
@@ -388,7 +395,7 @@ async function refresh() {
       for (const t of S.tours) if (t === S.tour || t.rounds.some(soon)) { const d = await api(`/api/broadcast/${t.id}`); t.rounds = d.rounds; }
     }
     const now = Date.now(), rounds = allRounds();
-    const open = rounds.filter(r => !r.finished && (r.ongoing || (r.startsAt && r.startsAt - now < 20 * 60000 && now - r.startsAt < 3 * 3600000)))
+    const open = rounds.filter(r => !r.finished && (r.ongoing || isNext(r) || (r.startsAt && r.startsAt - now < 20 * 60000 && now - r.startsAt < 3 * 3600000)))
       .sort((a, b) => (b.startsAt || 0) - (a.startsAt || 0));
     let pick = null, upcoming = null;
     for (const r of open) {
@@ -402,7 +409,7 @@ async function refresh() {
       if (started) { if (!pick || (gm.status === '*' && pick.gm.status !== '*')) pick = { r, gm }; }
       else upcoming = { r, gm };
     }
-    if (upcoming && !S.times[upcoming.r.id]) { // the organisers' own start time
+    if (upcoming?.r.startsAt && !S.times[upcoming.r.id]) { // the organisers' own start time
       const d = await fetchPairings(upcoming.r.tour, roundNo(upcoming.r)).catch(() => null);
       if (d?.at && Math.abs(d.at - upcoming.r.startsAt) < 3 * 3600000) S.times[upcoming.r.id] = d.at;
     }
@@ -410,7 +417,7 @@ async function refresh() {
       : pick?.gm.status === '*' ? null : await earlyPairing();
     tellPairing();
     // Connect just before the start so no opening moves are missed.
-    if (upcoming && pick?.gm.status !== '*' && (upcoming.r.ongoing || upcoming.r.startsAt - now < 90000)) pick = upcoming;
+    if (upcoming && pick?.gm.status !== '*' && (upcoming.r.ongoing || (upcoming.r.startsAt ? upcoming.r.startsAt - now < 90000 : now - (S.games.get(S.magnusId)?.at || 0) > 75000))) pick = upcoming;
 
     if (pick) {
       S.tour = pick.r.tour; S.round = pick.r;
@@ -450,7 +457,7 @@ async function tally(tours) { // null until every finished round is known
     for (const [k, v] of Object.entries(d.people)) if (!people.has(k)) people.set(k, v);
   }).catch(() => {}));
   const P = new Map(), of = k => { if (!P.has(k)) P.set(k, { key: k, score: 0, played: 0, opp: [], games: [] }); return P.get(k); };
-  for (const t of tours) for (const r of [...t.rounds].sort((a, b) => (a.startsAt || 0) - (b.startsAt || 0))) {
+  for (const t of tours) for (const r of inOrder(t)) {
     let list = results.get(r.id);
     if (!list && r.finished) {
       const d = await api(`/api/broadcast/-/-/${r.id}`).catch(() => null); if (!d) return null;
@@ -458,8 +465,8 @@ async function tally(tours) { // null until every finished round is known
     }
     for (const [id, w, b, seen] of list || S.boards.find(x => x.roundId === r.id)?.raw || []) {
       const live = S.games.get(id)?.result, res = live && live !== '*' ? live : seen, a = of(w), c = of(b);
-      a.games.push({ round: r.id, id, at: r.startsAt, opp: b, color: 'white', points: res in PT ? PT[res] : null });
-      c.games.push({ round: r.id, id, at: r.startsAt, opp: w, color: 'black', points: res in PT ? 1 - PT[res] : null });
+      a.games.push({ round: r.id, id, at: r.at, opp: b, color: 'white', points: res in PT ? PT[res] : null });
+      c.games.push({ round: r.id, id, at: r.at, opp: w, color: 'black', points: res in PT ? 1 - PT[res] : null });
       if (!(res in PT)) continue;
       a.score += PT[res]; c.score += 1 - PT[res]; a.played++; c.played++; a.opp.push(c); c.opp.push(a);
     }
@@ -563,7 +570,7 @@ function tellPairing() {
   if (!first) alertUser('Next opponent', `${n.round}: Magnus has ${n.white ? 'White' : 'Black'} against ${n.opp.name}`);
 }
 const loadedAt = Date.now();
-const dueText = t => `${t < (SHARED ? S.madeAt : Date.now()) ? 'was due' : 'starts'} ${timeOf(t)}`;
+const dueText = t => !t ? 'starts soon' : `${t < (SHARED ? S.madeAt : Date.now()) ? 'was due' : 'starts'} ${timeOf(t)}`;
 function renderNext() {
   const n = S.nextGame, g = S.games.get(S.magnusId), el = $('next');
   let h = '';
